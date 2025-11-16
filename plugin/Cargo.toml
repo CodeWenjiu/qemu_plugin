@@ -1,0 +1,15 @@
+[package]
+name = "plugin"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.100"
+qemu-plugin = "10.1.0-v2"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["plugin-api-v5"]
+plugin-api-v5 = ["qemu-plugin/plugin-api-v5"]
