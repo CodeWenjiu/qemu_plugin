@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 qemu-plugin = "10.1.0-v2"
-shared_memory = { workspace = true }
+ipc-channel = { workspace = true }
 
 [lib]
 crate-type = ["cdylib"]
