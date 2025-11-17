@@ -5,8 +5,6 @@ edition = "2024"
 
 [dependencies]
 shared = { path = "../shared" }
-ipc-channel = { workspace = true }
-serde = { workspace = true , features = ["derive"] }
 memmap2 = { workspace = true }
 qemu-plugin = "10.1.0-v2"
 
