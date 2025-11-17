@@ -39,6 +39,8 @@
             # scripts dependencies
             nushell
             just
+
+            qemu
           ];
         };
       }

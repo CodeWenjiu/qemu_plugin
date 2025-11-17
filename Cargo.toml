@@ -6,6 +6,7 @@ members = [
 ]
 
 [workspace.dependencies]
+shared_memory = "0.12.4"
 
 [profile.dev]
 panic = "abort"

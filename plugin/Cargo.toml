@@ -4,8 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0.100"
 qemu-plugin = "10.1.0-v2"
+shared_memory = { workspace = true }
 
 [lib]
 crate-type = ["cdylib"]
