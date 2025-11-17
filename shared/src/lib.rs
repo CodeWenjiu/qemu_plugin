@@ -8,6 +8,38 @@ pub const MAX_REGS: usize = 128;
 // Set to 16 to fit x86_64 standard registers (covers GPR+XMM)
 pub const MAX_REG_VALUE_SIZE: usize = 16;
 
+/// Unified CPU register enumeration covering all architectures
+/// Uses enum wrapping for extensibility and code reuse
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CpuRegister {
+    X86(X86Register),
+    Rv(RiscvRegister),
+}
+
+impl CpuRegister {
+    /// Try to parse register name from string (case-insensitive)
+    /// Attempts to match against all supported architectures
+    pub fn from_name(name: &str) -> Option<Self> {
+        // Try x86_64 first
+        if let Some(reg) = X86Register::from_name(name) {
+            return Some(Self::X86(reg));
+        }
+        // Try RISC-V
+        if let Some(reg) = RiscvRegister::from_name(name) {
+            return Some(Self::Rv(reg));
+        }
+        None
+    }
+
+    /// Get canonical register name
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::X86(reg) => reg.name(),
+            Self::Rv(reg) => reg.name(),
+        }
+    }
+}
+
 /// x86_64 register enumeration (generated from typical QEMU order)
 /// Provides type-safe register access with O(1) integer hashing
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -101,6 +133,172 @@ impl X86Register {
             Self::Xmm10 => "xmm10", Self::Xmm11 => "xmm11",
             Self::Xmm12 => "xmm12", Self::Xmm13 => "xmm13",
             Self::Xmm14 => "xmm14", Self::Xmm15 => "xmm15",
+        }
+    }
+}
+
+
+/// RISC-V register enumeration (order matches QEMU TCG dynamic enumeration)
+/// Covers RV32/RV64 with F, D, V extensions + CSR
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RiscvRegister {
+    // General Purpose Registers (32)
+    Zero, Ra, Sp, Gp, Tp,
+    T0, T1, T2,
+    Fp, S1,
+    A0, A1, A2, A3, A4, A5, A6, A7,
+    S2, S3, S4, S5, S6, S7, S8, S9, S10, S11,
+    T3, T4, T5, T6,
+    // Program Counter
+    Pc,
+    // Floating Point Registers (32) - F/D extensions
+    Ft0, Ft1, Ft2, Ft3, Ft4, Ft5, Ft6, Ft7,
+    Fs0, Fs1,
+    Fa0, Fa1, Fa2, Fa3, Fa4, Fa5, Fa6, Fa7,
+    Fs2, Fs3, Fs4, Fs5, Fs6, Fs7, Fs8, Fs9, Fs10, Fs11,
+    Ft8, Ft9, Ft10, Ft11,
+    // Vector Registers (32) - V extension
+    V0, V1, V2, V3, V4, V5, V6, V7,
+    V8, V9, V10, V11, V12, V13, V14, V15,
+    V16, V17, V18, V19, V20, V21, V22, V23,
+    V24, V25, V26, V27, V28, V29, V30, V31,
+    // Control and Status Registers (32)
+    Priv, Fflags, Frm, Fcsr,
+    Vstart, Vxsat, Vxrm, Vcsr,
+    Sstatus, Sie, Stvec, Scounteren, Senvcfg, Sscratch, Sepc, Scause, Stval, Sip, Satp,
+    Vsstatus, Vsie, Vstvec, Vsscratch, Vsepc, Vscause, Vstval, Vsip, Vsatp,
+    Mstatus, Misa, Medeleg,
+}
+
+impl RiscvRegister {
+    /// Try to parse register name from string (case-insensitive)
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.to_lowercase().as_str() {
+            // GPR
+            "zero" => Some(Self::Zero), "ra" => Some(Self::Ra),
+            "sp" => Some(Self::Sp), "gp" => Some(Self::Gp), "tp" => Some(Self::Tp),
+            "t0" => Some(Self::T0), "t1" => Some(Self::T1), "t2" => Some(Self::T2),
+            "fp" | "s0" => Some(Self::Fp), "s1" => Some(Self::S1),
+            "a0" => Some(Self::A0), "a1" => Some(Self::A1), "a2" => Some(Self::A2),
+            "a3" => Some(Self::A3), "a4" => Some(Self::A4), "a5" => Some(Self::A5),
+            "a6" => Some(Self::A6), "a7" => Some(Self::A7),
+            "s2" => Some(Self::S2), "s3" => Some(Self::S3), "s4" => Some(Self::S4),
+            "s5" => Some(Self::S5), "s6" => Some(Self::S6), "s7" => Some(Self::S7),
+            "s8" => Some(Self::S8), "s9" => Some(Self::S9), "s10" => Some(Self::S10),
+            "s11" => Some(Self::S11),
+            "t3" => Some(Self::T3), "t4" => Some(Self::T4), "t5" => Some(Self::T5),
+            "t6" => Some(Self::T6),
+            // PC
+            "pc" => Some(Self::Pc),
+            // FPR
+            "ft0" => Some(Self::Ft0), "ft1" => Some(Self::Ft1), "ft2" => Some(Self::Ft2),
+            "ft3" => Some(Self::Ft3), "ft4" => Some(Self::Ft4), "ft5" => Some(Self::Ft5),
+            "ft6" => Some(Self::Ft6), "ft7" => Some(Self::Ft7),
+            "fs0" => Some(Self::Fs0), "fs1" => Some(Self::Fs1),
+            "fa0" => Some(Self::Fa0), "fa1" => Some(Self::Fa1), "fa2" => Some(Self::Fa2),
+            "fa3" => Some(Self::Fa3), "fa4" => Some(Self::Fa4), "fa5" => Some(Self::Fa5),
+            "fa6" => Some(Self::Fa6), "fa7" => Some(Self::Fa7),
+            "fs2" => Some(Self::Fs2), "fs3" => Some(Self::Fs3), "fs4" => Some(Self::Fs4),
+            "fs5" => Some(Self::Fs5), "fs6" => Some(Self::Fs6), "fs7" => Some(Self::Fs7),
+            "fs8" => Some(Self::Fs8), "fs9" => Some(Self::Fs9), "fs10" => Some(Self::Fs10),
+            "fs11" => Some(Self::Fs11),
+            "ft8" => Some(Self::Ft8), "ft9" => Some(Self::Ft9), "ft10" => Some(Self::Ft10),
+            "ft11" => Some(Self::Ft11),
+            // VR
+            "v0" => Some(Self::V0), "v1" => Some(Self::V1), "v2" => Some(Self::V2),
+            "v3" => Some(Self::V3), "v4" => Some(Self::V4), "v5" => Some(Self::V5),
+            "v6" => Some(Self::V6), "v7" => Some(Self::V7), "v8" => Some(Self::V8),
+            "v9" => Some(Self::V9), "v10" => Some(Self::V10), "v11" => Some(Self::V11),
+            "v12" => Some(Self::V12), "v13" => Some(Self::V13), "v14" => Some(Self::V14),
+            "v15" => Some(Self::V15), "v16" => Some(Self::V16), "v17" => Some(Self::V17),
+            "v18" => Some(Self::V18), "v19" => Some(Self::V19), "v20" => Some(Self::V20),
+            "v21" => Some(Self::V21), "v22" => Some(Self::V22), "v23" => Some(Self::V23),
+            "v24" => Some(Self::V24), "v25" => Some(Self::V25), "v26" => Some(Self::V26),
+            "v27" => Some(Self::V27), "v28" => Some(Self::V28), "v29" => Some(Self::V29),
+            "v30" => Some(Self::V30), "v31" => Some(Self::V31),
+            // CSR
+            "priv" => Some(Self::Priv),
+            "fflags" => Some(Self::Fflags), "frm" => Some(Self::Frm), "fcsr" => Some(Self::Fcsr),
+            "vstart" => Some(Self::Vstart), "vxsat" => Some(Self::Vxsat),
+            "vxrm" => Some(Self::Vxrm), "vcsr" => Some(Self::Vcsr),
+            "sstatus" => Some(Self::Sstatus), "sie" => Some(Self::Sie),
+            "stvec" => Some(Self::Stvec), "scounteren" => Some(Self::Scounteren),
+            "senvcfg" => Some(Self::Senvcfg), "sscratch" => Some(Self::Sscratch),
+            "sepc" => Some(Self::Sepc), "scause" => Some(Self::Scause),
+            "stval" => Some(Self::Stval), "sip" => Some(Self::Sip), "satp" => Some(Self::Satp),
+            "vsstatus" => Some(Self::Vsstatus), "vsie" => Some(Self::Vsie),
+            "vstvec" => Some(Self::Vstvec), "vsscratch" => Some(Self::Vsscratch),
+            "vsepc" => Some(Self::Vsepc), "vscause" => Some(Self::Vscause),
+            "vstval" => Some(Self::Vstval), "vsip" => Some(Self::Vsip),
+            "vsatp" => Some(Self::Vsatp),
+            "mstatus" => Some(Self::Mstatus), "misa" => Some(Self::Misa),
+            "medeleg" => Some(Self::Medeleg),
+            _ => None,
+        }
+    }
+
+    /// Get canonical register name
+    pub fn name(&self) -> &'static str {
+        match self {
+            // GPR
+            Self::Zero => "zero", Self::Ra => "ra", Self::Sp => "sp",
+            Self::Gp => "gp", Self::Tp => "tp",
+            Self::T0 => "t0", Self::T1 => "t1", Self::T2 => "t2",
+            Self::Fp => "fp", Self::S1 => "s1",
+            Self::A0 => "a0", Self::A1 => "a1", Self::A2 => "a2",
+            Self::A3 => "a3", Self::A4 => "a4", Self::A5 => "a5",
+            Self::A6 => "a6", Self::A7 => "a7",
+            Self::S2 => "s2", Self::S3 => "s3", Self::S4 => "s4",
+            Self::S5 => "s5", Self::S6 => "s6", Self::S7 => "s7",
+            Self::S8 => "s8", Self::S9 => "s9", Self::S10 => "s10",
+            Self::S11 => "s11",
+            Self::T3 => "t3", Self::T4 => "t4", Self::T5 => "t5",
+            Self::T6 => "t6",
+            // PC
+            Self::Pc => "pc",
+            // FPR
+            Self::Ft0 => "ft0", Self::Ft1 => "ft1", Self::Ft2 => "ft2",
+            Self::Ft3 => "ft3", Self::Ft4 => "ft4", Self::Ft5 => "ft5",
+            Self::Ft6 => "ft6", Self::Ft7 => "ft7",
+            Self::Fs0 => "fs0", Self::Fs1 => "fs1",
+            Self::Fa0 => "fa0", Self::Fa1 => "fa1", Self::Fa2 => "fa2",
+            Self::Fa3 => "fa3", Self::Fa4 => "fa4", Self::Fa5 => "fa5",
+            Self::Fa6 => "fa6", Self::Fa7 => "fa7",
+            Self::Fs2 => "fs2", Self::Fs3 => "fs3", Self::Fs4 => "fs4",
+            Self::Fs5 => "fs5", Self::Fs6 => "fs6", Self::Fs7 => "fs7",
+            Self::Fs8 => "fs8", Self::Fs9 => "fs9", Self::Fs10 => "fs10",
+            Self::Fs11 => "fs11",
+            Self::Ft8 => "ft8", Self::Ft9 => "ft9", Self::Ft10 => "ft10",
+            Self::Ft11 => "ft11",
+            // VR
+            Self::V0 => "v0", Self::V1 => "v1", Self::V2 => "v2",
+            Self::V3 => "v3", Self::V4 => "v4", Self::V5 => "v5",
+            Self::V6 => "v6", Self::V7 => "v7", Self::V8 => "v8",
+            Self::V9 => "v9", Self::V10 => "v10", Self::V11 => "v11",
+            Self::V12 => "v12", Self::V13 => "v13", Self::V14 => "v14",
+            Self::V15 => "v15", Self::V16 => "v16", Self::V17 => "v17",
+            Self::V18 => "v18", Self::V19 => "v19", Self::V20 => "v20",
+            Self::V21 => "v21", Self::V22 => "v22", Self::V23 => "v23",
+            Self::V24 => "v24", Self::V25 => "v25", Self::V26 => "v26",
+            Self::V27 => "v27", Self::V28 => "v28", Self::V29 => "v29",
+            Self::V30 => "v30", Self::V31 => "v31",
+            // CSR
+            Self::Priv => "priv",
+            Self::Fflags => "fflags", Self::Frm => "frm", Self::Fcsr => "fcsr",
+            Self::Vstart => "vstart", Self::Vxsat => "vxsat",
+            Self::Vxrm => "vxrm", Self::Vcsr => "vcsr",
+            Self::Sstatus => "sstatus", Self::Sie => "sie",
+            Self::Stvec => "stvec", Self::Scounteren => "scounteren",
+            Self::Senvcfg => "senvcfg", Self::Sscratch => "sscratch",
+            Self::Sepc => "sepc", Self::Scause => "scause",
+            Self::Stval => "stval", Self::Sip => "sip", Self::Satp => "satp",
+            Self::Vsstatus => "vsstatus", Self::Vsie => "vsie",
+            Self::Vstvec => "vstvec", Self::Vsscratch => "vsscratch",
+            Self::Vsepc => "vsepc", Self::Vscause => "vscause",
+            Self::Vstval => "vstval", Self::Vsip => "vsip",
+            Self::Vsatp => "vsatp",
+            Self::Mstatus => "mstatus", Self::Misa => "misa",
+            Self::Medeleg => "medeleg",
         }
     }
 }
@@ -254,10 +452,65 @@ impl SharedMemory {
     }
 
     /// Get register value by enum (O(1) HashMap with integer hashing)
+    /// Works with unified CpuRegister covering all architectures
     #[inline]
-    pub fn get_reg_by_enum(&self, reg: X86Register, enum_map: &HashMap<X86Register, usize>) -> Option<&[u8]> {
+    pub fn get_reg_by_enum(&self, reg: CpuRegister, enum_map: &HashMap<CpuRegister, usize>) -> Option<&[u8]> {
         let index = *enum_map.get(&reg)?;
         self.get_reg_by_index(index)
+    }
+}
+
+/// Helper functions for endianness conversion
+pub trait RegisterValueExt {
+    /// Parse register bytes as little-endian u32
+    fn as_u32_le(&self) -> Option<u32>;
+    /// Parse register bytes as big-endian u32
+    fn as_u32_be(&self) -> Option<u32>;
+    /// Parse register bytes as little-endian u64
+    fn as_u64_le(&self) -> Option<u64>;
+    /// Parse register bytes as big-endian u64
+    fn as_u64_be(&self) -> Option<u64>;
+}
+
+impl RegisterValueExt for &[u8] {
+    fn as_u32_le(&self) -> Option<u32> {
+        if self.len() >= 4 {
+            let mut arr = [0u8; 4];
+            arr.copy_from_slice(&self[..4]);
+            Some(u32::from_le_bytes(arr))
+        } else {
+            None
+        }
+    }
+
+    fn as_u32_be(&self) -> Option<u32> {
+        if self.len() >= 4 {
+            let mut arr = [0u8; 4];
+            arr.copy_from_slice(&self[..4]);
+            Some(u32::from_be_bytes(arr))
+        } else {
+            None
+        }
+    }
+
+    fn as_u64_le(&self) -> Option<u64> {
+        if self.len() >= 8 {
+            let mut arr = [0u8; 8];
+            arr.copy_from_slice(&self[..8]);
+            Some(u64::from_le_bytes(arr))
+        } else {
+            None
+        }
+    }
+
+    fn as_u64_be(&self) -> Option<u64> {
+        if self.len() >= 8 {
+            let mut arr = [0u8; 8];
+            arr.copy_from_slice(&self[..8]);
+            Some(u64::from_be_bytes(arr))
+        } else {
+            None
+        }
     }
 }
 
@@ -278,15 +531,16 @@ pub fn build_reg_name_map(names: &[[u8; 16]], count: u16) -> HashMap<String, usi
     map
 }
 
-/// Build X86Register enum -> index HashMap for O(1) lookup
+/// Build CpuRegister enum -> index HashMap for O(1) lookup
 /// More efficient than string-based map: uses integer hashing
-pub fn build_reg_enum_map(names: &[[u8; 16]], count: u16) -> HashMap<X86Register, usize> {
+/// Automatically detects architecture based on register names
+pub fn build_reg_enum_map(names: &[[u8; 16]], count: u16) -> HashMap<CpuRegister, usize> {
     let mut map = HashMap::with_capacity(count as usize);
     for i in 0..count as usize {
         let raw = &names[i];
         let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
         if let Ok(name_str) = std::str::from_utf8(&raw[..end]) {
-            if let Some(reg) = X86Register::from_name(name_str) {
+            if let Some(reg) = CpuRegister::from_name(name_str) {
                 map.insert(reg, i);
             }
         }

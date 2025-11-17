@@ -1,5 +1,5 @@
 use std::{fs, process::{Command, Stdio}, sync::OnceLock, collections::HashMap};
-use shared::{SharedMemory, SHMEM_PATH, SHMEM_SIZE, build_reg_enum_map, X86Register};
+use shared::{SharedMemory, SHMEM_PATH, SHMEM_SIZE, build_reg_enum_map, CpuRegister, X86Register};
 use memmap2::MmapMut;
 use std::fs::OpenOptions;
 
@@ -8,7 +8,7 @@ use std::fs::OpenOptions;
 struct RegisterMetadata {
     count: u16,
     names: Vec<String>,
-    enum_map: HashMap<X86Register, usize>,  // O(1) enum -> index lookup (integer hashing)
+    enum_map: HashMap<CpuRegister, usize>,  // O(1) enum -> index lookup (integer hashing)
 }
 
 static REG_METADATA: OnceLock<RegisterMetadata> = OnceLock::new();
@@ -36,10 +36,22 @@ fn main() {
     println!("Runner: Shared memory created at {:?}", shmem_ptr);
     
     println!("Runner: Starting QEMU process...");
-    let mut qemu = Command::new("qemu-x86_64")
+    let mut qemu = Command::new("qemu-system-riscv32")
         .arg("--plugin")
         .arg("./target/release/libplugin.so")
-        .arg("/bin/ls")
+        .arg("-machine")
+        .arg("virt")
+        .arg("-cpu")
+        .arg("rv32,v=true,vlen=128")
+        .arg("-m")
+        .arg("128M")
+        .arg("-nographic")
+        .arg("-serial")
+        .arg("mon:stdio")
+        .arg("-bios")
+        .arg("none")
+        .arg("-kernel")
+        .arg("../am-rs/target/disasm/qemu/riscv32im/vector/image.elf")
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .spawn()
@@ -86,7 +98,7 @@ fn main() {
 
                 // Demonstrate efficient access methods
                 println!("Dynamic Registers ({} total, truncated view):", metadata.count);
-                let show = metadata.count.min(16) as usize;
+                let show = metadata.count.min(128) as usize;
                 
                 // Method 1: Direct index access (zero-copy, inline optimized)
                 for i in 0..show {
@@ -99,8 +111,10 @@ fn main() {
                             let val = u64::from_le_bytes(arr);
                             println!("  {name:<16} size={size:<2} val=0x{val:016x}");
                         } else {
-                            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-                            println!("  {name:<16} size={size:<2} bytes={hex}");
+                            let mut arr = [0u8;4];
+                            arr.copy_from_slice(&bytes[..4]);
+                            let hex = u32::from_le_bytes(arr);
+                            println!("  {name:<16} size={size:<2} bytes={hex:08x}");
                         }
                     }
                 }
@@ -109,7 +123,7 @@ fn main() {
                 }
                 
                 // Method 2: Enum-based access (O(1) integer HashMap, type-safe) - example
-                if let Some(rax_bytes) = shmem.get_reg_by_enum(X86Register::Rax, &metadata.enum_map) {
+                if let Some(rax_bytes) = shmem.get_reg_by_enum(CpuRegister::X86(X86Register::Rax), &metadata.enum_map) {
                     let mut arr = [0u8;8];
                     arr.copy_from_slice(&rax_bytes[..8]);
                     let rax = u64::from_le_bytes(arr);
