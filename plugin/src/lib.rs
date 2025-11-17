@@ -40,30 +40,25 @@ impl HasCallbacks for QemuPlugin {
 
     fn on_translation_block_translate(&mut self, _id: PluginId, tb: TranslationBlock) -> QemuResult<()> {
         unsafe {
-            let sequence = SEQUENCE;
-            SEQUENCE += 1;
-            
-            let instruction_count = tb.instructions().count();
-            
             if let Some(shmem_ptr) = SHMEM {
                 let shmem = &mut *shmem_ptr;
-                shmem.tb_info.write(instruction_count, 0, sequence);
                 
-                shmem.tb_info.wait_for_read();
+                // Write TB info
+                shmem.instruction_count = tb.instructions().count();
+                shmem.pc = tb.vaddr();
+                shmem.sequence = SEQUENCE;
+                SEQUENCE += 1;
+                shmem.publish_tb();
                 
-                shmem.command.wait_for_command();
+                // Wait for command
+                shmem.wait_command();
                 
-                match shmem.command.receive() {
-                    Some(shared::Command::Step) => {},
-                    Some(shared::Command::Exit) => {
-                        exit(0);
-                    },
-                    None => {
-                    }
+                // Handle command
+                if shmem.command == shared::Command::Exit {
+                    exit(0);
                 }
                 
-                shmem.tb_info.reset();
-                shmem.command.reset();
+                shmem.reset();
             }
         }
 

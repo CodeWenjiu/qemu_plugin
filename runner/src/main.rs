@@ -41,20 +41,19 @@ fn main() {
     
     let mut block_count = 0;
     loop {
-        shmem.tb_info.wait_for_write();
+        shmem.wait_tb();
         
-        let (instruction_count, pc, sequence) = shmem.tb_info.read();
-        
-        println!("\n=== Translation Block #{} ===", sequence);
-        println!("PC: 0x{:016x}", pc);
-        println!("Instructions: {}", instruction_count);
+        // Read TB info directly
+        println!("\n=== Translation Block #{} ===", shmem.sequence);
+        println!("PC: 0x{:016x}", shmem.pc);
+        println!("Instructions: {}", shmem.instruction_count);
         
         block_count += 1;
         println!("Total blocks translated: {}", block_count);
         
         if block_count >= 10 {
             println!("Sending: Exit (terminate QEMU)");
-            shmem.command.send_exit();
+            shmem.send_command(shared::Command::Exit);
             
             println!("Runner: Waiting for QEMU to exit...");
             let status = qemu.wait().expect("Failed to wait for QEMU");
@@ -62,7 +61,7 @@ fn main() {
             break;
         } else {
             println!("Sending: Step (execute one block)");
-            shmem.command.send_step();
+            shmem.send_command(shared::Command::Step);
         }
         
         if let Ok(Some(status)) = qemu.try_wait() {

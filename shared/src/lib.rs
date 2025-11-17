@@ -1,131 +1,74 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
-#[repr(C)]
-#[derive(Debug)]
-pub struct SharedTranslationBlockInfo {
+/// Command enum with explicit discriminant values
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    None = 0,
+    Step = 1,
+    Exit = 2,
+}
+
+/// Shared memory layout optimized for cache line alignment
+#[repr(C, align(64))]
+pub struct SharedMemory {
+    // Data fields (written by plugin, read by runner)
     pub instruction_count: usize,
     pub pc: u64,
     pub sequence: u64,
-    pub state: AtomicUsize,
+    
+    // Command field (written by runner, read by plugin)
+    pub command: Command,
+    
+    // Single atomic state for synchronization
+    // 0 = idle, 1 = data ready, 2 = command ready
+    state: AtomicU8,
 }
 
-impl SharedTranslationBlockInfo {
-    pub fn new() -> Self {
+impl SharedMemory {
+    pub const fn new() -> Self {
         Self {
             instruction_count: 0,
             pc: 0,
             sequence: 0,
-            state: AtomicUsize::new(0),
+            command: Command::None,
+            state: AtomicU8::new(0),
         }
     }
     
-    pub fn write(&mut self, instruction_count: usize, pc: u64, sequence: u64) {
-        self.instruction_count = instruction_count;
-        self.pc = pc;
-        self.sequence = sequence;
-        
+    // Plugin: write TB info and signal
+    #[inline]
+    pub fn publish_tb(&mut self) {
         self.state.store(1, Ordering::Release);
     }
     
-    pub fn read(&self) -> (usize, u64, u64) {
+    // Runner: wait for TB info
+    #[inline]
+    pub fn wait_tb(&self) {
         while self.state.load(Ordering::Acquire) != 1 {
             std::hint::spin_loop();
         }
-        
-        let instruction_count = self.instruction_count;
-        let pc = self.pc;
-        let sequence = self.sequence;
-        
+    }
+    
+    // Runner: send command and signal
+    #[inline]
+    pub fn send_command(&mut self, cmd: Command) {
+        self.command = cmd;
         self.state.store(2, Ordering::Release);
-        (instruction_count, pc, sequence)
     }
     
-    pub fn wait_for_write(&self) {
-        while self.state.load(Ordering::Acquire) != 1 {
-            std::hint::spin_loop();
-        }
-    }
-    
-    pub fn wait_for_read(&self) {
+    // Plugin: wait for command
+    #[inline]
+    pub fn wait_command(&self) {
         while self.state.load(Ordering::Acquire) != 2 {
             std::hint::spin_loop();
         }
     }
     
-    pub fn reset(&self) {
+    // Plugin: reset for next iteration
+    #[inline]
+    pub fn reset(&mut self) {
         self.state.store(0, Ordering::Release);
-    }
-}
-
-#[repr(C)]
-#[derive(Debug)]
-pub struct SharedCommand {
-    pub command_type: usize,
-    pub state: AtomicUsize,
-}
-
-impl SharedCommand {
-    pub fn new() -> Self {
-        Self {
-            command_type: 0,
-            state: AtomicUsize::new(0),
-        }
-    }
-    
-    pub fn send_step(&mut self) {
-        self.command_type = 1;
-        self.state.store(1, Ordering::Release);
-    }
-    
-    pub fn send_exit(&mut self) {
-        self.command_type = 2;
-        self.state.store(1, Ordering::Release);
-    }
-    
-    pub fn receive(&self) -> Option<Command> {
-        if self.state.load(Ordering::Acquire) != 1 {
-            return None;
-        }
-        
-        let cmd_type = self.command_type;
-        self.state.store(2, Ordering::Release);
-        
-        match cmd_type {
-            1 => Some(Command::Step),
-            2 => Some(Command::Exit),
-            _ => None,
-        }
-    }
-    
-    pub fn wait_for_command(&self) {
-        while self.state.load(Ordering::Acquire) != 1 {
-            std::hint::spin_loop();
-        }
-    }
-    
-    pub fn reset(&self) {
-        self.state.store(0, Ordering::Release);
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Command {
-    Step,
-    Exit,
-}
-
-#[repr(C)]
-pub struct SharedMemory {
-    pub tb_info: SharedTranslationBlockInfo,
-    pub command: SharedCommand,
-}
-
-impl SharedMemory {
-    pub fn new() -> Self {
-        Self {
-            tb_info: SharedTranslationBlockInfo::new(),
-            command: SharedCommand::new(),
-        }
     }
 }
 
