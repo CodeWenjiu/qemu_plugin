@@ -80,7 +80,7 @@ fn main() {
             if has_valid_data {
                 let metadata = REG_METADATA.get_or_init(|| {
                     // Cache on first successful execution (when sizes become non-zero)
-                    let (dyn_count, dyn_names, _, _) = shmem.copy_dynamic_regs();
+                    let (dyn_count, dyn_names, _, _, _) = shmem.copy_dynamic_regs();
                     let mut names = Vec::with_capacity(dyn_count as usize);
                     for i in 0..dyn_count as usize {
                         let raw = &dyn_names[i];
@@ -98,24 +98,13 @@ fn main() {
 
                 // Demonstrate efficient access methods
                 println!("Dynamic Registers ({} total, truncated view):", metadata.count);
-                let show = metadata.count.min(128) as usize;
+                let show = metadata.count as usize;
                 
-                // Method 1: Direct index access (zero-copy, inline optimized)
+                // Method 1: Direct index access with format_register (zero-copy, inline optimized)
                 for i in 0..show {
                     let name = &metadata.names[i];
-                    if let Some(bytes) = shmem.get_reg_by_index(i) {
-                        let size = bytes.len();
-                        if size >= 8 {
-                            let mut arr = [0u8;8];
-                            arr.copy_from_slice(&bytes[..8]);
-                            let val = u64::from_le_bytes(arr);
-                            println!("  {name:<16} size={size:<2} val=0x{val:016x}");
-                        } else {
-                            let mut arr = [0u8;4];
-                            arr.copy_from_slice(&bytes[..4]);
-                            let hex = u32::from_le_bytes(arr);
-                            println!("  {name:<16} size={size:<2} bytes={hex:08x}");
-                        }
+                    if let Some(formatted) = shmem.format_register(i, name) {
+                        println!("{}", formatted);
                     }
                 }
                 if metadata.count as usize > show {

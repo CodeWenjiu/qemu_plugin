@@ -4,7 +4,7 @@ use qemu_plugin::{
     CallbackFlags, qemu_plugin_get_registers, VCPUIndex, RegisterDescriptor
 };
 use std::sync::OnceLock;
-use shared::{SharedMemory, SHMEM_PATH, MAX_REGS, MAX_REG_VALUE_SIZE};
+use shared::{SharedMemory, SHMEM_PATH, MAX_REGS};
 use memmap2::MmapMut;
 use std::fs::OpenOptions;
 
@@ -87,15 +87,27 @@ impl HasCallbacks for QemuPlugin {
                             let sh = &mut *shmem_ptr_inner;
                             // Begin snapshot (make version odd)
                             sh.begin_snapshot();
-                            // Dynamic full register value capture (truncate to MAX_REG_VALUE_SIZE bytes)
+                            // Dynamic full register value capture with contiguous packing
                             let total = sh.reg_count as usize;
+                            let mut current_offset: u16 = 0;
                             for i in 0..total.min(reg_list.len()).min(MAX_REGS) {
                                 if let Ok(bytes) = reg_list[i].read() {
-                                    let val_slot = &mut sh.reg_values[i];
-                                    let size = bytes.len().min(MAX_REG_VALUE_SIZE);
-                                    val_slot[..size].copy_from_slice(&bytes[..size]);
-                                    if size < MAX_REG_VALUE_SIZE { val_slot[size..].fill(0); }
+                                    let size = bytes.len();
+                                    // Check if we have enough space in buffer
+                                    if (current_offset as usize + size) > sh.reg_values.len() {
+                                        // Buffer overflow, truncate this register
+                                        let remaining = sh.reg_values.len() - current_offset as usize;
+                                        sh.reg_values[current_offset as usize..].copy_from_slice(&bytes[..remaining]);
+                                        sh.reg_offsets[i] = current_offset;
+                                        sh.reg_sizes[i] = remaining as u8;
+                                        break; // No more space
+                                    }
+                                    // Copy register value to buffer
+                                    sh.reg_values[current_offset as usize..current_offset as usize + size]
+                                        .copy_from_slice(&bytes);
+                                    sh.reg_offsets[i] = current_offset;
                                     sh.reg_sizes[i] = size as u8;
+                                    current_offset += size as u16;
                                 }
                             }
                             // Finish snapshot (version even = stable)

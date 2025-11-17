@@ -3,10 +3,10 @@ use std::collections::HashMap;
 
 // Maximum number of registers we will transmit (architecture dependent upper bound)
 pub const MAX_REGS: usize = 128;
-// Maximum size in bytes for a single register value
-// x86_64: GPR=8, XMM=16, ST(x87)=10, AVX256=32, AVX512=64
-// Set to 16 to fit x86_64 standard registers (covers GPR+XMM)
-pub const MAX_REG_VALUE_SIZE: usize = 16;
+// Total buffer size for storing all register values (8KB should be enough)
+// RISC-V: 32 GPR * 4 bytes + 32 FPR * 8 bytes + 32 VR * 128 bytes + 32 CSR * 4 bytes = ~4.5KB
+// x86_64: 16 GPR * 8 bytes + 16 XMM * 16 bytes + others ≈ 1KB
+pub const TOTAL_REG_BUFFER: usize = 8192;
 
 /// Unified CPU register enumeration covering all architectures
 /// Uses enum wrapping for extensibility and code reuse
@@ -322,14 +322,16 @@ pub struct SharedMemory {
     // Version stamp for register + PC snapshot coherence (even = stable, odd = being written)
     pub version: AtomicU32,
     // Dynamic register metadata & values
-    // reg_count: number of valid entries in reg_names/reg_sizes/reg_values
+    // reg_count: number of valid entries in reg_names/reg_offsets/reg_sizes
     pub reg_count: u16,
     // Each name truncated/padded to 16 bytes (ASCII/UTF-8 prefix)
     pub reg_names: [[u8; 16]; MAX_REGS],
-    // Size in bytes of each captured value (<=MAX_REG_VALUE_SIZE, truncated if hardware value larger)
+    // Offset in reg_values buffer where each register's data starts
+    pub reg_offsets: [u16; MAX_REGS],
+    // Size in bytes of each register value
     pub reg_sizes: [u8; MAX_REGS],
-    // Raw value bytes (truncated/padded) per register, MAX_REG_VALUE_SIZE bytes per slot
-    pub reg_values: [[u8; MAX_REG_VALUE_SIZE]; MAX_REGS],
+    // Contiguous buffer storing all register values (variable-length packing)
+    pub reg_values: [u8; TOTAL_REG_BUFFER],
     
     // Command field (written by runner, read by plugin)
     pub command: Command,
@@ -353,8 +355,9 @@ impl SharedMemory {
             version: AtomicU32::new(0),
             reg_count: 0,
             reg_names: [[0u8; 16]; MAX_REGS],
+            reg_offsets: [0u16; MAX_REGS],
             reg_sizes: [0u8; MAX_REGS],
-            reg_values: [[0u8; MAX_REG_VALUE_SIZE]; MAX_REGS],
+            reg_values: [0u8; TOTAL_REG_BUFFER],
         }
     }
     
@@ -424,9 +427,10 @@ impl SharedMemory {
     }
 
     /// Coherent read of dynamic register block (caller already ensured stable via version or uses after read_coherent())
-    pub fn copy_dynamic_regs(&self) -> (u16, [[u8;16]; MAX_REGS], [u8; MAX_REGS], [[u8;MAX_REG_VALUE_SIZE]; MAX_REGS]) {
+    /// Returns (count, names, offsets, sizes, values_buffer)
+    pub fn copy_dynamic_regs(&self) -> (u16, [[u8;16]; MAX_REGS], [u16; MAX_REGS], [u8; MAX_REGS], [u8; TOTAL_REG_BUFFER]) {
         let count = self.reg_count;
-        (count, self.reg_names, self.reg_sizes, self.reg_values)
+        (count, self.reg_names, self.reg_offsets, self.reg_sizes, self.reg_values)
     }
 
     /// Get register value by index (zero-copy, direct array access)
@@ -440,7 +444,8 @@ impl SharedMemory {
         if size == 0 {
             return None;
         }
-        Some(&self.reg_values[index][..size])
+        let offset = self.reg_offsets[index] as usize;
+        Some(&self.reg_values[offset..offset + size])
     }
 
     /// Get register value by name using prebuilt HashMap (O(1) lookup)
@@ -458,59 +463,33 @@ impl SharedMemory {
         let index = *enum_map.get(&reg)?;
         self.get_reg_by_index(index)
     }
-}
 
-/// Helper functions for endianness conversion
-pub trait RegisterValueExt {
-    /// Parse register bytes as little-endian u32
-    fn as_u32_le(&self) -> Option<u32>;
-    /// Parse register bytes as big-endian u32
-    fn as_u32_be(&self) -> Option<u32>;
-    /// Parse register bytes as little-endian u64
-    fn as_u64_le(&self) -> Option<u64>;
-    /// Parse register bytes as big-endian u64
-    fn as_u64_be(&self) -> Option<u64>;
-}
-
-impl RegisterValueExt for &[u8] {
-    fn as_u32_le(&self) -> Option<u32> {
-        if self.len() >= 4 {
-            let mut arr = [0u8; 4];
-            arr.copy_from_slice(&self[..4]);
-            Some(u32::from_le_bytes(arr))
-        } else {
-            None
+    /// Format register value for display
+    /// Displays full register value regardless of size
+    pub fn format_register(&self, index: usize, name: &str) -> Option<String> {
+        let bytes = self.get_reg_by_index(index)?;
+        let size = bytes.len();
+        
+        if size == 0 {
+            return None;
         }
-    }
-
-    fn as_u32_be(&self) -> Option<u32> {
-        if self.len() >= 4 {
-            let mut arr = [0u8; 4];
-            arr.copy_from_slice(&self[..4]);
-            Some(u32::from_be_bytes(arr))
+        
+        // Format value as hex string (little-endian byte order)
+        let hex_value: String = bytes.iter()
+            .rev()  // Reverse for big-endian display
+            .map(|b| format!("{:02x}", b))
+            .collect();
+        
+        // Format based on size
+        let value_str = if size == 4 {
+            // 4-byte registers use "bytes=" prefix for consistency with old format
+            format!("bytes={}", hex_value)
         } else {
-            None
-        }
-    }
-
-    fn as_u64_le(&self) -> Option<u64> {
-        if self.len() >= 8 {
-            let mut arr = [0u8; 8];
-            arr.copy_from_slice(&self[..8]);
-            Some(u64::from_le_bytes(arr))
-        } else {
-            None
-        }
-    }
-
-    fn as_u64_be(&self) -> Option<u64> {
-        if self.len() >= 8 {
-            let mut arr = [0u8; 8];
-            arr.copy_from_slice(&self[..8]);
-            Some(u64::from_be_bytes(arr))
-        } else {
-            None
-        }
+            // All other sizes use "val=0x" prefix
+            format!("val=0x{}", hex_value)
+        };
+        
+        Some(format!("  {name:<16} size={size:<2} {value_str}"))
     }
 }
 
@@ -548,8 +527,10 @@ pub fn build_reg_enum_map(names: &[[u8; 16]], count: u16) -> HashMap<CpuRegister
     map
 }
 
-// Truncation policy:
-// - Names longer than 16 bytes are cut; shorter names are null-padded.
-// - Register value bytes longer than MAX_REG_VALUE_SIZE (16) are truncated (lower bytes retained).
-// Current 16-byte limit covers x86_64 GPR (8) and XMM (16) registers.
-// Future: For AVX-512 (64 bytes), upgrade to variable-length or increase MAX_REG_VALUE_SIZE.
+// Storage policy:
+// - Names: Fixed 16 bytes per register (truncated if longer, null-padded if shorter)
+// - Values: Variable-length contiguous buffer (TOTAL_REG_BUFFER bytes)
+// - Each register stores: offset (start position in buffer) + size (length in bytes)
+// - Writer (plugin) must pack values contiguously and update offsets
+// - Supports registers from 1 byte to full available buffer per register
+// - Current 8KB buffer supports: RISC-V vectors (32 * 128 bytes = 4KB) + other registers
