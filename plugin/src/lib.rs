@@ -4,7 +4,7 @@ use qemu_plugin::{
     CallbackFlags, qemu_plugin_get_registers, VCPUIndex, RegisterDescriptor
 };
 use std::sync::OnceLock;
-use shared::{SharedMemory, SHMEM_PATH, MAX_REGS};
+use shared::{SharedMemory, SHMEM_PATH, MAX_REGS, MAX_REG_VALUE_SIZE};
 use memmap2::MmapMut;
 use std::fs::OpenOptions;
 
@@ -87,34 +87,14 @@ impl HasCallbacks for QemuPlugin {
                             let sh = &mut *shmem_ptr_inner;
                             // Begin snapshot (make version odd)
                             sh.begin_snapshot();
-                            // Order: RIP, RAX, RBX, RCX, RDX, RSI, RDI, RSP, RBP
-                            let wanted = ["rip", "pc", "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rsp", "rbp"];
-                            let mut out_idx = 0;
-                            for name in wanted.iter() {
-                                if out_idx >= sh.regs.len() { break; }
-                                if let Some(desc) = reg_list.iter().find(|r| r.name == *name) {
-                                    if let Ok(bytes) = desc.read() {
-                                        let val = if bytes.len() >= 8 {
-                                            let mut arr = [0u8; 8];
-                                            arr.copy_from_slice(&bytes[..8]);
-                                            u64::from_le_bytes(arr)
-                                        } else {
-                                            bytes.iter().enumerate().fold(0u64, |acc,(i,b)| acc | ((*b as u64) << (8*i)))
-                                        };
-                                        if *name == "rip" || *name == "pc" { sh.pc = val; }
-                                        sh.regs[out_idx] = val;
-                                    }
-                                }
-                                out_idx += 1;
-                            }
-                            // Dynamic full register value capture (truncate to 32 bytes)
+                            // Dynamic full register value capture (truncate to MAX_REG_VALUE_SIZE bytes)
                             let total = sh.reg_count as usize;
                             for i in 0..total.min(reg_list.len()).min(MAX_REGS) {
                                 if let Ok(bytes) = reg_list[i].read() {
                                     let val_slot = &mut sh.reg_values[i];
-                                    let size = bytes.len().min(32);
+                                    let size = bytes.len().min(MAX_REG_VALUE_SIZE);
                                     val_slot[..size].copy_from_slice(&bytes[..size]);
-                                    if size < 32 { val_slot[size..].fill(0); }
+                                    if size < MAX_REG_VALUE_SIZE { val_slot[size..].fill(0); }
                                     sh.reg_sizes[i] = size as u8;
                                 }
                             }

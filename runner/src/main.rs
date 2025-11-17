@@ -1,7 +1,17 @@
-use std::{fs, process::{Command, Stdio}};
-use shared::{SharedMemory, SHMEM_PATH, SHMEM_SIZE};
+use std::{fs, process::{Command, Stdio}, sync::OnceLock, collections::HashMap};
+use shared::{SharedMemory, SHMEM_PATH, SHMEM_SIZE, build_reg_enum_map, X86Register};
 use memmap2::MmapMut;
 use std::fs::OpenOptions;
+
+// Cached register metadata (initialized once from shared memory after plugin enumerates)
+// All fields are immutable after architecture initialization
+struct RegisterMetadata {
+    count: u16,
+    names: Vec<String>,
+    enum_map: HashMap<X86Register, usize>,  // O(1) enum -> index lookup (integer hashing)
+}
+
+static REG_METADATA: OnceLock<RegisterMetadata> = OnceLock::new();
 
 fn main() {
     let _ = fs::remove_file(SHMEM_PATH);
@@ -43,44 +53,68 @@ fn main() {
     loop {
         shmem.wait_tb();
         
-        // Coherent read using version stamp (pc, regs, instruction_count, sequence)
-        let (pc, regs, icount, seq) = shmem.read_coherent();
+        // Coherent read using version stamp (pc, instruction_count, sequence)
+        let (pc, icount, seq) = shmem.read_coherent();
         println!("\n=== Translation Block #{} ===", seq);
         println!("PC: 0x{:016x}", pc);
         println!("Instructions: {}", icount);
-        let reg_names = ["RIP","RAX","RBX","RCX","RDX","RSI","RDI","RSP","RBP"]; 
-        print!("Registers (prev TB):");
-        for (i,name) in reg_names.iter().enumerate() {
-            if i < regs.len() { print!(" {name}=0x{:016x}", regs[i]); }
-        }
-        println!();
 
-        // Dynamic registers snapshot (names + truncated values)
-        let (dyn_count, dyn_names, dyn_sizes, dyn_values) = shmem.copy_dynamic_regs();
-        if dyn_count > 0 {
-            println!("Dynamic Registers ({} total, truncated view):", dyn_count);
-            let show = dyn_count.min(16) as usize; // limit output
-            for i in 0..show {
-                // Convert name (null padded) to &str
-                let raw = &dyn_names[i];
-                let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-                let name = std::str::from_utf8(&raw[..end]).unwrap_or("<utf8>");
-                let size = dyn_sizes[i] as usize;
-                // Show up to first 8 bytes as little-endian u64 if size >= 8, else hex bytes
-                let bytes = &dyn_values[i];
-                if size >= 8 {
-                    let mut arr = [0u8;8];
-                    arr.copy_from_slice(&bytes[..8]);
-                    let val = u64::from_le_bytes(arr);
-                    println!("  {name:<16} size={size:<2} val=0x{val:016x}");
-                } else {
-                    let shown = &bytes[..size];
-                    let hex: String = shown.iter().map(|b| format!("{b:02x}")).collect();
-                    println!("  {name:<16} size={size:<2} bytes={hex}");
+        // Dynamic registers snapshot (optimized: lazy cache after first valid execution)
+        if shmem.reg_count > 0 {
+            // Check if metadata already cached or if we have valid data to cache
+            let dyn_sizes_preview = &shmem.reg_sizes;
+            let has_valid_data = dyn_sizes_preview.iter().take(shmem.reg_count as usize).any(|&s| s > 0);
+            
+            if has_valid_data {
+                let metadata = REG_METADATA.get_or_init(|| {
+                    // Cache on first successful execution (when sizes become non-zero)
+                    let (dyn_count, dyn_names, _, _) = shmem.copy_dynamic_regs();
+                    let mut names = Vec::with_capacity(dyn_count as usize);
+                    for i in 0..dyn_count as usize {
+                        let raw = &dyn_names[i];
+                        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                        let name = std::str::from_utf8(&raw[..end]).unwrap_or("<utf8>").to_string();
+                        names.push(name);
+                    }
+                    let enum_map = build_reg_enum_map(&dyn_names, dyn_count);
+                    RegisterMetadata { 
+                        count: dyn_count, 
+                        names,
+                        enum_map,
+                    }
+                });
+
+                // Demonstrate efficient access methods
+                println!("Dynamic Registers ({} total, truncated view):", metadata.count);
+                let show = metadata.count.min(16) as usize;
+                
+                // Method 1: Direct index access (zero-copy, inline optimized)
+                for i in 0..show {
+                    let name = &metadata.names[i];
+                    if let Some(bytes) = shmem.get_reg_by_index(i) {
+                        let size = bytes.len();
+                        if size >= 8 {
+                            let mut arr = [0u8;8];
+                            arr.copy_from_slice(&bytes[..8]);
+                            let val = u64::from_le_bytes(arr);
+                            println!("  {name:<16} size={size:<2} val=0x{val:016x}");
+                        } else {
+                            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                            println!("  {name:<16} size={size:<2} bytes={hex}");
+                        }
+                    }
                 }
-            }
-            if dyn_count as usize > show {
-                println!("  ... ({} more registers omitted)", dyn_count as usize - show);
+                if metadata.count as usize > show {
+                    println!("  ... ({} more registers omitted)", metadata.count as usize - show);
+                }
+                
+                // Method 2: Enum-based access (O(1) integer HashMap, type-safe) - example
+                if let Some(rax_bytes) = shmem.get_reg_by_enum(X86Register::Rax, &metadata.enum_map) {
+                    let mut arr = [0u8;8];
+                    arr.copy_from_slice(&rax_bytes[..8]);
+                    let rax = u64::from_le_bytes(arr);
+                    println!("Example lookup by enum - X86Register::Rax: 0x{rax:016x}");
+                }
             }
         } else {
             println!("Dynamic Registers: none enumerated");
