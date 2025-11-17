@@ -510,23 +510,6 @@ pub fn build_reg_name_map(names: &[[u8; 16]], count: u16) -> HashMap<String, usi
     map
 }
 
-/// Build CpuRegister enum -> index HashMap for O(1) lookup
-/// More efficient than string-based map: uses integer hashing
-/// Automatically detects architecture based on register names
-pub fn build_reg_enum_map(names: &[[u8; 16]], count: u16) -> HashMap<CpuRegister, usize> {
-    let mut map = HashMap::with_capacity(count as usize);
-    for i in 0..count as usize {
-        let raw = &names[i];
-        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-        if let Ok(name_str) = std::str::from_utf8(&raw[..end]) {
-            if let Some(reg) = CpuRegister::from_name(name_str) {
-                map.insert(reg, i);
-            }
-        }
-    }
-    map
-}
-
 // Storage policy:
 // - Names: Fixed 16 bytes per register (truncated if longer, null-padded if shorter)
 // - Values: Variable-length contiguous buffer (TOTAL_REG_BUFFER bytes)

@@ -75,10 +75,10 @@ impl HasCallbacks for QemuPlugin {
             if let Some(shmem_ptr) = SHMEM {
                 let shmem = &mut *shmem_ptr;
                 
-                // Write TB info
-                shmem.instruction_count = tb.instructions().count();
-                shmem.pc = tb.vaddr();
-                shmem.sequence = SEQUENCE;
+                // Save TB info for execution callback (will be written when registers are captured)
+                let tb_start_pc = tb.vaddr();
+                let tb_insn_count = tb.instructions().count();
+                let tb_seq = SEQUENCE;
                 SEQUENCE += 1;
                 // Execution callback: capture registers after TB executes, then mark state idle (0).
                 tb.register_execute_callback_flags(move |_vcpu| {
@@ -87,6 +87,10 @@ impl HasCallbacks for QemuPlugin {
                             let sh = &mut *shmem_ptr_inner;
                             // Begin snapshot (make version odd)
                             sh.begin_snapshot();
+                            // Write TB info to match register snapshot timing (before TB execution)
+                            sh.pc = tb_start_pc;
+                            sh.instruction_count = tb_insn_count;
+                            sh.sequence = tb_seq;
                             // Dynamic full register value capture with contiguous packing
                             let total = sh.reg_count as usize;
                             let mut current_offset: u16 = 0;

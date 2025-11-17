@@ -1,5 +1,5 @@
 use std::{fs, process::{Command, Stdio}, sync::OnceLock, collections::HashMap};
-use shared::{SharedMemory, SHMEM_PATH, SHMEM_SIZE, build_reg_enum_map, CpuRegister, X86Register};
+use shared::{SharedMemory, SHMEM_PATH, SHMEM_SIZE, CpuRegister, X86Register};
 use memmap2::MmapMut;
 use std::fs::OpenOptions;
 
@@ -7,8 +7,8 @@ use std::fs::OpenOptions;
 // All fields are immutable after architecture initialization
 struct RegisterMetadata {
     count: u16,
-    names: Vec<String>,
     enum_map: HashMap<CpuRegister, usize>,  // O(1) enum -> index lookup (integer hashing)
+    index_to_enum: Vec<CpuRegister>,         // index -> enum for display (reverse mapping)
 }
 
 static REG_METADATA: OnceLock<RegisterMetadata> = OnceLock::new();
@@ -81,28 +81,40 @@ fn main() {
                 let metadata = REG_METADATA.get_or_init(|| {
                     // Cache on first successful execution (when sizes become non-zero)
                     let (dyn_count, dyn_names, _, _, _) = shmem.copy_dynamic_regs();
-                    let mut names = Vec::with_capacity(dyn_count as usize);
+                    let mut enum_map = HashMap::new();
+                    let mut index_to_enum = Vec::with_capacity(dyn_count as usize);
+                    
                     for i in 0..dyn_count as usize {
                         let raw = &dyn_names[i];
                         let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-                        let name = std::str::from_utf8(&raw[..end]).unwrap_or("<utf8>").to_string();
-                        names.push(name);
+                        let name = std::str::from_utf8(&raw[..end]).unwrap_or("<utf8>");
+                        
+                        // Parse name to enum (if possible)
+                        if let Some(reg_enum) = CpuRegister::from_name(name) {
+                            enum_map.insert(reg_enum, i);
+                            index_to_enum.push(reg_enum);
+                        } else {
+                            // Unsupported register, use a placeholder
+                            // For now we'll skip it in index_to_enum
+                            // This means index_to_enum.len() might be < count
+                        }
                     }
-                    let enum_map = build_reg_enum_map(&dyn_names, dyn_count);
+                    
                     RegisterMetadata { 
-                        count: dyn_count, 
-                        names,
+                        count: dyn_count,
                         enum_map,
+                        index_to_enum,
                     }
                 });
 
                 // Demonstrate efficient access methods
                 println!("Dynamic Registers ({} total, truncated view):", metadata.count);
-                let show = metadata.count as usize;
+                let show = metadata.index_to_enum.len().min(33 as usize);
                 
                 // Method 1: Direct index access with format_register (zero-copy, inline optimized)
                 for i in 0..show {
-                    let name = &metadata.names[i];
+                    let reg_enum = &metadata.index_to_enum[i];
+                    let name = reg_enum.name();
                     if let Some(formatted) = shmem.format_register(i, name) {
                         println!("{}", formatted);
                     }
