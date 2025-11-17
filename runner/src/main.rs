@@ -1,8 +1,10 @@
 use ipc_channel::ipc::{IpcSender, IpcReceiver};
 use std::{fs, time::Duration, thread, process::{Command, Stdio}};
 use serde::{Deserialize, Serialize};
+use shared::{SharedMemory, SHMEM_PATH, SHMEM_SIZE};
+use memmap2::MmapMut;
+use std::fs::OpenOptions;
 
-// 定义消息类型(与 plugin 中一致)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RunnerCommand {
     Step,
@@ -19,14 +21,35 @@ const TOKEN_FILE: &str = "/tmp/qemu_ipc_token";
 
 fn main() {
     let _ = fs::remove_file(TOKEN_FILE);
+    let _ = fs::remove_file(SHMEM_PATH);
+    
+    // 创建共享内存文件
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(SHMEM_PATH)
+        .expect("Failed to create shared memory file");
+    
+    file.set_len(SHMEM_SIZE as u64).expect("Failed to set file size");
+    
+    let mut mmap = unsafe { MmapMut::map_mut(&file).expect("Failed to map shared memory") };
+    let shmem_ptr = mmap.as_mut_ptr() as *mut SharedMemory;
+    
+    unsafe {
+        std::ptr::write(shmem_ptr, SharedMemory::new());
+    }
+    
+    println!("Runner: Shared memory created at {:?}", shmem_ptr);
     
     println!("Runner: Starting QEMU process...");
     let mut qemu = Command::new("qemu-x86_64")
         .arg("--plugin")
         .arg("./target/release/libplugin.so")
         .arg("/bin/ls")
-        .stdout(Stdio::inherit())  // 让 QEMU 的标准输出直接显示
-        .stderr(Stdio::inherit())  // 让 QEMU 的标准错误直接显示
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
         .spawn()
         .expect("Failed to start QEMU");
     
@@ -47,57 +70,54 @@ fn main() {
     
     println!("Runner: Got IPC token, creating channels...");
     
-    // 创建两个 channel:
-    // 1. 命令 channel: runner 发送 -> plugin 接收
     let (cmd_sender, cmd_receiver): (IpcSender<RunnerCommand>, IpcReceiver<RunnerCommand>) = 
         ipc_channel::ipc::channel().expect("Failed to create command channel");
     
-    // 2. TB 信息 channel: plugin 发送 -> runner 接收
     let (tb_sender, tb_receiver): (IpcSender<TranslationBlockInfo>, IpcReceiver<TranslationBlockInfo>) = 
         ipc_channel::ipc::channel().expect("Failed to create TB info channel");
     
     println!("Runner: Connecting to plugin and sending channel endpoints...");
-    // 连接到 plugin 的 IpcOneShotServer 并发送 (cmd_receiver, tb_sender)
     let tx = IpcSender::<(IpcReceiver<RunnerCommand>, IpcSender<TranslationBlockInfo>)>::connect(token)
         .expect("Failed to connect to plugin");
     
     tx.send((cmd_receiver, tb_sender))
         .expect("Failed to send channel endpoints");
     
+    drop(cmd_sender);
+    drop(tb_receiver);
+    drop(tx);
+    
     println!("Runner: Connected to plugin, starting execution control...");
     println!("Runner: Waiting for first TB info from plugin...");
 
+    let shmem = unsafe { &*shmem_ptr };
+    
     let mut block_count = 0;
     loop {
-        // 等待 plugin 发送翻译块信息
-        match tb_receiver.recv() {
-            Ok(tb_info) => {
-                println!("\n=== Translation Block #{} ===", tb_info.sequence);
-                println!("PC: 0x{:016x}", tb_info.pc);
-                println!("Instructions: {}", tb_info.instruction_count);
-
-                block_count += 1;
-                println!("Total blocks translated: {}", block_count);
-
-                // 根据块数发送不同的控制命令
-                let command = {
-                    println!("Sending: Step (execute one block)");
-                    RunnerCommand::Step
-                };
-
-                if cmd_sender.send(command).is_err() {
-                    println!("Plugin disconnected");
-                    break;
-                }
-            }
-            Err(e) => {
-                println!("Plugin disconnected: {}", e);
-                break;
-            }
+        shmem.tb_info.wait_for_write();
+        
+        let (instruction_count, pc, sequence) = shmem.tb_info.read();
+        
+        println!("\n=== Translation Block #{} ===", sequence);
+        println!("PC: 0x{:016x}", pc);
+        println!("Instructions: {}", instruction_count);
+        
+        block_count += 1;
+        println!("Total blocks translated: {}", block_count);
+        
+        println!("Sending: Step (execute one block)");
+        shmem.command.send_step();
+        
+        if let Ok(Some(status)) = qemu.try_wait() {
+            println!("QEMU exited with status: {}", status);
+            break;
         }
     }
     
-    drop(cmd_sender);
+    drop(mmap);
+    drop(file);
+    let _ = fs::remove_file(SHMEM_PATH);
+    
     println!("Runner: Released control, waiting for QEMU to exit...");
     let status = qemu.wait().expect("Failed to wait for QEMU");
     println!("Runner: QEMU exited with status: {}", status);

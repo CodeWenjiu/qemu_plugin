@@ -4,9 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-qemu-plugin = "10.1.0-v2"
+shared = { path = "../shared" }
 ipc-channel = { workspace = true }
-serde = { version = "1.0", features = ["derive"] }
+serde = { workspace = true , features = ["derive"] }
+memmap2 = { workspace = true }
+qemu-plugin = "10.1.0-v2"
 
 [lib]
 crate-type = ["cdylib"]

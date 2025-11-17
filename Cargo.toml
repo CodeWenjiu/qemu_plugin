@@ -2,11 +2,14 @@
 resolver = "2"
 members = [
     "plugin", 
-    "runner"
+    "runner",
+    "shared"
 ]
 
 [workspace.dependencies]
 ipc-channel = "0.20.2"
+serde = "1.0"
+memmap2 = "0.9"
 
 [profile.dev]
 panic = "abort"
