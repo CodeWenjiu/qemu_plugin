@@ -1,7 +1,7 @@
 use qemu_plugin::{
     HasCallbacks, PluginId, Register, Result as QemuResult, TranslationBlock, register,
 };
-use std::sync::Once;
+use std::{sync::Once, thread, time::Duration};
 use shared_memory::{Shmem, ShmemConf, ShmemError};
 
 // 共享内存配置
@@ -55,6 +55,8 @@ impl HasCallbacks for QemuPlugin {
                         slice[0] = 0;
                         break;
                     }
+
+                    thread::sleep(Duration::from_nanos(10));
                 }
             }
         }
